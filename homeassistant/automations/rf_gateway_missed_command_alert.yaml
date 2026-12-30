@@ -1,0 +1,49 @@
+# Paste into Settings > Automations > (new) > Edit in YAML, or add to automations.yaml.
+# Change notify.notify to your phone's notify action (notify.mobile_app_<name>).
+alias: System - RF Gateway Missed Command Alert
+description: 'One push for every command that the RF Gateway did not send, naming what was missed and why (gateway offline, no saved code, or no confirmation within 20 s). script.rf_send fires rf_gateway_send_started before each send and rf_gateway_send_result (sent / offline / no_code) after it. A repeat of the same command replaces its earlier notification. Delivered silently 22:00-07:00. The radio is one-way: this knows whether the gateway sent the command, not whether the device received it.'
+mode: parallel
+max: 30
+triggers:
+- trigger: event
+  event_type: rf_gateway_send_started
+conditions: []
+actions:
+- variables:
+    at: '{{ now().strftime(''%-I:%M %p'') }}'
+    command: '{{ trigger.event.data.command | string }}'
+    device: '{{ trigger.event.data.device }}'
+    run: '{{ trigger.event.data.run }}'
+- wait_for_trigger:
+  - trigger: event
+    event_type: rf_gateway_send_result
+    event_data:
+      run: '{{ run }}'
+  timeout:
+    seconds: 20
+  continue_on_timeout: true
+- variables:
+    result: '{{ wait.trigger.event.data.result if wait.trigger is not none else ''no_answer'' }}'
+- alias: Only when it was not sent
+  condition: template
+  value_template: '{{ result != ''sent'' }}'
+- if:
+  - condition: template
+    value_template: '{{ result == ''no_answer'' }}'
+  then:
+  - action: counter.increment
+    target:
+      entity_id: counter.rf_gateway_missed_sends
+- variables:
+    thing: '{{ device | replace(''_'', '' '') | capitalize }}'
+    wanted: '{% set c = command %}{% set fixed = {''fan_power'': ''turn off'', ''light_power'': ''switch on or off'', ''fan_reverse'': ''reverse direction'', ''natural_wind'': ''natural wind'', ''power_on'': ''turn on'', ''power_off'': ''turn off'', ''brightness_up'': ''brighter'', ''brightness_down'': ''dimmer''} %}{% if c in fixed %}{{ fixed[c] }}{% elif c.startswith(''fan_speed_'') %}speed {{ c[10:] }}{% elif c.startswith(''brightness_'') %}{{ c[11:] }}% brightness{% elif c.startswith(''timer_'') %}{{ c[6:] | replace(''h'', '''') }}-hour timer{% else %}{{ c | replace(''_'', '' '') }}{% endif %}'
+    why: '{{ {''offline'': ''The RF Gateway is offline.'', ''no_code'': ''No code is saved for that button.''}.get(result, ''The RF Gateway did not confirm it.'') }}'
+- action: notify.notify
+  data:
+    title: '📡 Not sent: {{ thing }}'
+    message: '{{ thing }}: "{{ wanted }}" was not sent at {{ at }}. {{ why }} Home Assistant may show the wrong state for it.'
+    data:
+      tag: rf_missed_{{ device }}_{{ command }}
+      group: rf_missed
+      push:
+        interruption-level: '{{ ''passive'' if now().hour >= 22 or now().hour < 7 else ''active'' }}'

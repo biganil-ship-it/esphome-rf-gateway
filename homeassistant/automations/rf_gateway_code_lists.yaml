@@ -1,0 +1,52 @@
+# Paste into Settings > Automations > (new) > Edit in YAML, or add to automations.yaml.
+alias: System - RF Gateway code lists
+description: Keeps the Device and Button drop-downs on the RF Gateway tab filled from the codes file. Picking another device refills the Button list. Picking a different code while a Rename or Delete is waiting cancels it, so the wrong code is never changed.
+mode: queued
+max: 10
+triggers:
+- trigger: homeassistant
+  event: start
+  id: start
+- trigger: state
+  entity_id: input_select.rf_pick_device
+  to: null
+  id: device
+- trigger: state
+  entity_id: input_select.rf_pick_button
+  to: null
+  id: button
+actions:
+- choose:
+  - conditions:
+    - condition: trigger
+      id: start
+    sequence:
+    - action: input_select.select_option
+      target:
+        entity_id: input_select.rf_code_action
+      data:
+        option: none
+    - action: script.rf_lists_refresh
+  default:
+  - if:
+    - condition: not
+      conditions:
+      - condition: state
+        entity_id: input_select.rf_code_action
+        state: none
+    then:
+    - action: input_select.select_option
+      target:
+        entity_id: input_select.rf_code_action
+      data:
+        option: none
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.rf_learn_status
+      data:
+        value: 'Cancelled: you picked a different code, nothing changed'
+  - if:
+    - condition: trigger
+      id: device
+    then:
+    - action: script.rf_lists_buttons

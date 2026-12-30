@@ -1,0 +1,36 @@
+# Paste into Settings > Automations > (new) > Edit in YAML, or add to automations.yaml.
+alias: System - RF Gateway - Learning Cleanup
+description: When Learn a Button stops for any reason (finished, cancelled, stopped partway, timed out), make sure Learn Mode is off and the Save / Try again / Cancel buttons are hidden. If the status line was left mid-step, it says the run stopped and nothing was saved.
+mode: queued
+triggers:
+- trigger: state
+  entity_id: script.rf_learn
+  from: 'on'
+  to: 'off'
+- trigger: homeassistant
+  event: start
+conditions: []
+actions:
+- delay:
+    seconds: 1
+- condition: state
+  entity_id: script.rf_learn
+  state: 'off'
+- action: switch.turn_off
+  continue_on_error: true
+  target:
+    entity_id: switch.rf_gateway_learn_mode
+- action: input_select.select_option
+  target:
+    entity_id: input_select.rf_learn_prompt
+  data:
+    option: none
+- if:
+  - condition: template
+    value_template: '{{ states(''input_text.rf_learn_status'').startswith((''Getting ready'', ''Waiting for you'', ''Matched'')) }}'
+  then:
+  - action: input_text.set_value
+    target:
+      entity_id: input_text.rf_learn_status
+    data:
+      value: Stopped before finishing, nothing saved. Ready to start again

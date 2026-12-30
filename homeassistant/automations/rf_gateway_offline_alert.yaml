@@ -1,0 +1,72 @@
+# Paste into Settings > Automations > (new) > Edit in YAML, or add to automations.yaml.
+# Change notify.notify to your phone's notify action (notify.mobile_app_<name>).
+alias: System - RF Gateway Offline Alert
+description: 'Push + Repairs (rf_gateway_down) when binary_sensor.rf_gateway_status is off or unavailable for 5 min. Clears silently when it is back. At Home Assistant start: clears Repairs if online; if still not online 5 min after start, creates Repairs (no push).'
+mode: parallel
+max: 5
+triggers:
+- trigger: state
+  entity_id: binary_sensor.rf_gateway_status
+  to:
+  - 'off'
+  - unavailable
+  for: 00:05:00
+  id: down
+- trigger: state
+  entity_id: binary_sensor.rf_gateway_status
+  to: 'on'
+  id: up
+- trigger: homeassistant
+  event: start
+  id: sync
+conditions: []
+actions:
+- if:
+  - condition: trigger
+    id: down
+  then:
+  - action: notify.notify
+    data:
+      title: 📡 RF Gateway offline
+      message: The RF Gateway has been offline for 5 minutes, so the devices it controls won't respond. Check its network cable and the switch port it plugs into (it gets its power from that cable).
+  - action: repairs.create
+    continue_on_error: true
+    data:
+      issue_id: rf_gateway_down
+      title: RF Gateway is offline
+      description: The RF Gateway has been offline for at least 5 minutes, so everything it controls won't respond. It is powered by its network cable, so check the cable and the switch port first, then the board. This entry clears itself when the gateway is back.
+      severity: error
+      persistent: true
+- if:
+  - condition: trigger
+    id:
+    - up
+    - sync
+  - condition: state
+    entity_id: binary_sensor.rf_gateway_status
+    state: 'on'
+  then:
+  - action: repairs.remove
+    continue_on_error: true
+    data:
+      issue_id: rf_gateway_down
+- if:
+  - condition: trigger
+    id: sync
+  then:
+  - delay: 00:05:00
+  - if:
+    - condition: not
+      conditions:
+      - condition: state
+        entity_id: binary_sensor.rf_gateway_status
+        state: 'on'
+    then:
+    - action: repairs.create
+      continue_on_error: true
+      data:
+        issue_id: rf_gateway_down
+        title: RF Gateway is offline
+        description: The RF Gateway has been offline for at least 5 minutes, so everything it controls won't respond. It is powered by its network cable, so check the cable and the switch port first, then the board. This entry clears itself when the gateway is back.
+        severity: error
+        persistent: true

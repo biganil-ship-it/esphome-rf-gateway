@@ -1,0 +1,723 @@
+script:
+# One sender for every RF code in the house. Takes a device and a button
+# name (the same names a Broadlink remote used, so existing scripts only
+# swap the action), looks up the code, and sends it through the wired RF
+# gateway (ESPHome rf-gateway). Queued with a short pause after each send
+# so two bursts never overlap on the radio.
+  rf_send:
+    alias: "RF Gateway - Send Code (internal)"
+    mode: queued
+    max: 30
+    fields:
+      device:
+        description: Device name, e.g. family_room_fan or undercabinet_lights
+        required: true
+      command:
+        description: Button name, e.g. fan_speed_2, light_power, power_on
+        required: true
+    sequence:
+  # Every send announces its start and its result; a send with no "sent"
+  # result within 20 s raises "System - RF Gateway Missed Command Alert".
+  # Keep the start event before the code lookup, so the alert is listening in time.
+    - variables:
+        send_run: "{{ context.id }}_{{ now().timestamp() }}"
+    - event: rf_gateway_send_started
+      event_data:
+        run: "{{ send_run }}"
+        device: "{{ device }}"
+        command: "{{ command | string }}"
+    - action: shell_command.rf_codes
+      data:
+        words: ["get", "{{ device }}", "{{ command | string }}"]
+      response_variable: lookup
+      continue_on_error: true
+    - variables:
+        rf_entry: >-
+          {{ lookup.stdout | from_json
+             if lookup is defined and lookup.returncode == 0 else none }}
+# Every send, and every send that could not go out, gets a line in the
+# RF Gateway tab's Recent activity.
+    - variables:
+        what: "{{ device | replace('_', ' ') }} / {{ command | string | replace('_', ' ') }}"
+    - if: "{{ rf_entry is none }}"
+      then:
+      - action: logbook.log
+        continue_on_error: true
+        data:
+          name: "RF Gateway"
+          message: "not sent {{ what }}: no saved code"
+          entity_id: binary_sensor.rf_gateway_status
+      - event: rf_gateway_send_result
+        event_data:
+          run: "{{ send_run }}"
+          result: "no_code"
+      - stop: "No RF code for {{ device }} / {{ command }}"
+        error: true
+    - if:
+      - condition: not
+        conditions:
+        - condition: state
+          entity_id: binary_sensor.rf_gateway_status
+          state: "on"
+      then:
+      - action: counter.increment
+        target:
+          entity_id: counter.rf_gateway_missed_sends
+      - action: logbook.log
+        continue_on_error: true
+        data:
+          name: "RF Gateway"
+          message: "not sent {{ what }}: gateway offline"
+          entity_id: binary_sensor.rf_gateway_status
+      - event: rf_gateway_send_result
+        event_data:
+          run: "{{ send_run }}"
+          result: "offline"
+      - stop: "RF Gateway is offline; {{ device }} / {{ command }} not sent"
+        error: true
+    - action: esphome.rf_gateway_send_raw
+      data:
+        timings: "{{ rf_entry.timings }}"
+        repeats: 10
+        gap_us: "{{ rf_entry.gap_us }}"
+        frequency_mhz: "{{ rf_entry.frequency_mhz }}"
+    - action: logbook.log
+      continue_on_error: true
+      data:
+        name: "RF Gateway"
+        message: "sent {{ what }}"
+        entity_id: binary_sensor.rf_gateway_status
+    - event: rf_gateway_send_result
+      event_data:
+        run: "{{ send_run }}"
+        result: "sent"
+    - delay: {milliseconds: 800}
+
+# -------------------------------------------------------------------
+# Learn a button, step by step:
+#   1. Listen 6 s to the background first ("don't press yet"), so a
+#      neighbour's 433 MHz sensor is never mistaken for the button.
+#   2. "Press the button a few times, about a second apart." Each capture
+#      the gateway hears is cleaned; the button is the same signal heard
+#      3 times within 10 s that was not in the background.
+#   3. Save / Try again / Cancel buttons on the RF Gateway tab (they show
+#      only while waiting, via input_select.rf_learn_prompt). Nothing is
+#      saved without Save.
+# Every step shows only on the dashboard: input_text.rf_learn_status (RF
+# Gateway tab and its Recent activity). No phone notifications.
+# Learn Mode is on only while listening.
+  rf_learn:
+    alias: "RF Gateway - Learn a Button"
+    icon: mdi:remote
+    mode: single
+    max_exceeded: warning
+    fields:
+      device:
+        name: Device
+        description: "What the remote controls, e.g. garage fan"
+        required: true
+        selector:
+          text:
+      button:
+        name: Button
+        description: "Which button, e.g. light"
+        required: true
+        selector:
+          text:
+      replace:
+        name: Replace an existing code
+        description: "Leave off unless you are re-learning a button that already exists"
+        default: false
+        selector:
+          boolean:
+    sequence:
+    - variables:
+        dev: "{{ device | slugify }}"
+        btn: "{{ button | slugify }}"
+        run: "{{ context.id }}"
+        saved_codes: "{{ state_attr('sensor.saved_rf_codes', 'codes') or {} }}"
+        needed: 3
+        span_s: 10
+        background_s: 6
+        press_window_s: 60
+        outcome: "start"
+        attempt: 0
+        background: []
+        presses: []
+        heard: 0
+        freq: "433.92"
+        result: {}
+        status: ""
+        deadline: 0
+    - action: input_select.select_option
+      target:
+        entity_id: input_select.rf_learn_prompt
+      data:
+        option: "none"
+    - if: "{{ dev in ['', 'unknown'] or btn in ['', 'unknown'] }}"
+      then:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.rf_learn_status
+        data:
+          value: "Not started: type a device name and a button name first"
+      - stop: "The device and the button each need at least one letter or number"
+        error: true
+    - if:
+      - condition: not
+        conditions:
+        - condition: state
+          entity_id: binary_sensor.rf_gateway_status
+          state: "on"
+      then:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.rf_learn_status
+        data:
+          value: "Not started: the RF Gateway is offline"
+      - stop: "RF Gateway is offline"
+    - if: "{{ not replace and btn in saved_codes.get(dev, {}) }}"
+      then:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.rf_learn_status
+        data:
+          value: "Not started: {{ dev }} / {{ btn }} is already saved (turn on Replace to re-learn)"
+      - stop: "{{ dev }} / {{ btn }} already exists"
+    - repeat:
+        sequence:
+        - variables:
+            attempt: "{{ attempt + 1 }}"
+            outcome: "listening"
+            background: []
+            presses: []
+            heard: 0
+        # 1. Background
+        - variables:
+            status: "Getting ready ({{ dev }} / {{ btn }}): listening to the background, don't press yet"
+        - action: input_text.set_value
+          target:
+            entity_id: input_text.rf_learn_status
+          data:
+            value: "{{ status }}"
+        - action: switch.turn_on
+          target:
+            entity_id: switch.rf_gateway_learn_mode
+        - variables:
+            deadline: "{{ as_timestamp(now()) + background_s }}"
+        - repeat:
+            sequence:
+            - wait_for_trigger:
+              - trigger: event
+                event_type: esphome.rf_gateway_learned
+              timeout:
+                seconds: "{{ [deadline - as_timestamp(now()), 0] | max }}"
+              continue_on_timeout: true
+            - if: "{{ wait.trigger is not none }}"
+              then:
+              - action: shell_command.rf_codes
+                data:
+                  words: ["frame", "{{ wait.trigger.event.data.timings }}"]
+                response_variable: framed
+                continue_on_error: true
+              - if: "{{ framed is defined and framed.returncode == 0 and (framed.stdout | from_json).usable }}"
+                then:
+                - variables:
+                    background: "{{ background + [(framed.stdout | from_json).item] }}"
+            until: "{{ as_timestamp(now()) >= deadline }}"
+        # 2. Presses
+        - variables:
+            status: "Waiting for you: press {{ button }} a few times, about a second apart (heard 0 of {{ needed }})"
+            deadline: "{{ as_timestamp(now()) + press_window_s }}"
+        - action: input_text.set_value
+          target:
+            entity_id: input_text.rf_learn_status
+          data:
+            value: "{{ status }}"
+        - repeat:
+            sequence:
+            - wait_for_trigger:
+              - trigger: event
+                event_type: esphome.rf_gateway_learned
+              timeout:
+                seconds: "{{ [deadline - as_timestamp(now()), 0] | max }}"
+              continue_on_timeout: true
+            - if: "{{ wait.trigger is not none }}"
+              then:
+              - variables:
+                  freq: "{{ wait.trigger.event.data.frequency_mhz }}"
+                  when: "{{ as_timestamp(now()) | round(2) }}"
+              - action: shell_command.rf_codes
+                data:
+                  words: ["frame", "{{ wait.trigger.event.data.timings }}"]
+                response_variable: framed
+                continue_on_error: true
+              - if: "{{ framed is defined and framed.returncode == 0 and (framed.stdout | from_json).usable }}"
+                then:
+                - variables:
+                    presses: "{{ (presses + [when ~ '@' ~ (framed.stdout | from_json).item])[-20:] }}"
+                - action: shell_command.rf_codes
+                  data:
+                    words:
+                    - pick
+                    - "{{ needed }}"
+                    - "{{ span_s }}"
+                    - "{{ background | join(';') if background else '-' }}"
+                    - "{{ presses | join(';') }}"
+                  response_variable: picked
+                  continue_on_error: true
+                - variables:
+                    result: >-
+                      {{ picked.stdout | from_json
+                         if picked is defined and picked.returncode == 0
+                         else {'found': false, 'heard': heard} }}
+                - if: "{{ result.found or result.heard != heard }}"
+                  then:
+                  - variables:
+                      heard: "{{ result.heard }}"
+                      status: >-
+                        {{ 'Matched: ' ~ dev ~ ' / ' ~ btn ~ ' heard ' ~ needed ~ ' times. Tap Save below'
+                           if result.found else
+                           'Waiting for you: press ' ~ button ~ ' a few times, about a second apart (heard '
+                           ~ result.heard ~ ' of ' ~ needed ~ ')' }}
+                  - action: input_text.set_value
+                    target:
+                      entity_id: input_text.rf_learn_status
+                    data:
+                      value: "{{ status }}"
+                  - if: "{{ not result.found }}"
+                    then:
+            until: "{{ result.found | default(false) or as_timestamp(now()) >= deadline }}"
+        - action: switch.turn_off
+          target:
+            entity_id: switch.rf_gateway_learn_mode
+        - variables:
+            outcome: "{{ 'matched' if result.found | default(false) else 'missed' }}"
+        # 3. Ask what to do next
+        - if: "{{ outcome == 'matched' }}"
+          then:
+          else:
+          - variables:
+              status: >-
+                Not learned: {{ 'nothing usable was heard' if heard == 0
+                else 'heard the button only ' ~ heard ~ ' of ' ~ needed ~ ' times' }} in
+                {{ press_window_s }} seconds. Tap Try again or Cancel below
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.rf_learn_status
+            data:
+              value: "{{ status }}"
+        # Show the matching buttons on the dashboard and wait for one.
+        - action: input_select.select_option
+          target:
+            entity_id: input_select.rf_learn_prompt
+          data:
+            option: "{{ 'save' if outcome == 'matched' else 'retry' }}"
+        - wait_for_trigger:
+          - trigger: event
+            event_type: rf_learn_choice
+          timeout: "00:10:00"
+          continue_on_timeout: true
+        - action: input_select.select_option
+          target:
+            entity_id: input_select.rf_learn_prompt
+          data:
+            option: "none"
+        - variables:
+            choice: >-
+              {{ wait.trigger.event.data.choice | upper
+                 if wait.trigger is not none else 'CANCEL' }}
+        - choose:
+          - conditions: "{{ choice == 'SAVE' and outcome == 'matched' }}"
+            sequence:
+            - action: shell_command.rf_codes
+              data:
+                words: >-
+                  {{ ['save', dev, btn, freq, result.gap_us | string, result.timings]
+                     + (['replace'] if replace else []) }}
+              response_variable: saving
+              continue_on_error: true
+            - variables:
+                save_result: >-
+                  {{ saving.stdout | from_json if saving is defined and saving.stdout
+                     else {'ok': false, 'error': 'the helper program failed'} }}
+            - if: "{{ save_result.ok }}"
+              then:
+              - action: homeassistant.update_entity
+                continue_on_error: true
+                target:
+                  entity_id: sensor.saved_rf_codes
+              - action: script.rf_lists_refresh
+                continue_on_error: true
+              - variables:
+                  outcome: "saved"
+                  status: "Saved: {{ dev }} / {{ btn }} works now"
+              else:
+              - variables:
+                  outcome: "failed"
+                  status: "Not saved: {{ save_result.error }}"
+            - action: input_text.set_value
+              target:
+                entity_id: input_text.rf_learn_status
+              data:
+                value: "{{ status[:255] }}"
+          - conditions: "{{ choice == 'RETRY' }}"
+            sequence:
+            - variables:
+                outcome: "retry"
+          default:
+          - variables:
+              outcome: "cancelled"
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.rf_learn_status
+            data:
+              value: "Cancelled: {{ dev }} / {{ btn }}, nothing saved"
+        until: "{{ outcome in ['saved', 'cancelled', 'failed'] or attempt >= 5 }}"
+  # Whatever happened, the receiver stops listening.
+    - action: switch.turn_off
+      target:
+        entity_id: switch.rf_gateway_learn_mode
+    - action: input_select.select_option
+      target:
+        entity_id: input_select.rf_learn_prompt
+      data:
+        option: "none"
+
+# Pressed by the Save / Try again / Cancel buttons on the RF Gateway tab.
+# Hands the choice to a running Learn a Button; does nothing otherwise.
+  rf_learn_choice:
+    alias: "RF Gateway - Learning Choice (internal)"
+    icon: mdi:gesture-tap-button
+    mode: single
+    fields:
+      choice:
+        description: save, retry or cancel
+        required: true
+    sequence:
+    - condition: template
+      value_template: "{{ choice in ['save', 'retry', 'cancel'] and is_state('script.rf_learn', 'on') }}"
+    - event: rf_learn_choice
+      event_data:
+        choice: "{{ choice }}"
+
+# Start button on the RF Gateway tab: reads the Device and Button boxes
+# (and Replace) on the tab and starts Learn a Button, so you stay on the
+# page with the status line.
+  rf_learn_start:
+    alias: "RF Gateway - Start Learning (internal)"
+    icon: mdi:play
+    mode: single
+    sequence:
+    - if: "{{ is_state('script.rf_learn', 'on') }}"
+      then:
+      - stop: "Learning is already running"
+    - action: script.turn_on
+      target:
+        entity_id: script.rf_learn
+      data:
+        variables:
+      # Replace on: the code picked in the Device / Button drop-downs.
+      # Replace off: the names typed in the boxes.
+          device: >-
+            {{ states('input_select.rf_pick_device') if is_state('input_boolean.rf_learn_replace', 'on')
+               else states('input_text.rf_learn_device') }}
+          button: >-
+            {{ states('input_select.rf_pick_button') if is_state('input_boolean.rf_learn_replace', 'on')
+               else states('input_text.rf_learn_button') }}
+          replace: "{{ is_state('input_boolean.rf_learn_replace', 'on') }}"
+
+# -------------------------------------------------------------------
+# Saved codes on the RF Gateway tab (no pop-up forms; saved codes are
+# picked from drop-downs). Pick a Device and a Button, then Send test,
+# Rename or Delete. Everything stays on the tab and the result shows in
+# the Status line. Rename and Delete ask once more on the tab (Save new
+# name / Yes, delete, or Cancel) before they change the codes file.
+
+# Fills the Device drop-down from the codes file, then the Button one.
+  rf_lists_refresh:
+    alias: "RF Gateway - Refresh Code Lists (internal)"
+    icon: mdi:format-list-bulleted
+    mode: queued
+    max: 5
+    sequence:
+    - action: shell_command.rf_codes
+      data:
+        words: ["list"]
+      response_variable: listing
+      continue_on_error: true
+    - variables:
+        codes: >-
+          {{ (listing.stdout | from_json).codes
+             if listing is defined and listing.returncode == 0 and listing.stdout else {} }}
+        devices: "{{ codes.keys() | list | map('replace', '_', ' ') | list }}"
+    - condition: template
+      value_template: "{{ devices | count > 0 }}"
+    - action: input_select.set_options
+      target:
+        entity_id: input_select.rf_pick_device
+      data:
+        options: "{{ devices }}"
+    - action: script.rf_lists_buttons
+
+# Fills the Button drop-down with the buttons saved for the picked device.
+  rf_lists_buttons:
+    alias: "RF Gateway - Refresh Button List (internal)"
+    icon: mdi:format-list-bulleted
+    mode: queued
+    max: 5
+    sequence:
+    - action: shell_command.rf_codes
+      data:
+        words: ["list"]
+      response_variable: listing
+      continue_on_error: true
+    - variables:
+        codes: >-
+          {{ (listing.stdout | from_json).codes
+             if listing is defined and listing.returncode == 0 and listing.stdout else {} }}
+        dev: "{{ states('input_select.rf_pick_device') | replace(' ', '_') }}"
+        buttons: >-
+          {{ (codes[dev] if dev in codes else {}).keys() | list
+             | map('replace', '_', ' ') | list }}
+    - condition: template
+      value_template: "{{ buttons | count > 0 }}"
+    - action: input_select.set_options
+      target:
+        entity_id: input_select.rf_pick_button
+      data:
+        options: "{{ buttons }}"
+
+# Send test button: plays the picked code once.
+  rf_code_test:
+    alias: "RF Gateway - Send Test"
+    icon: mdi:play-circle-outline
+    mode: single
+    sequence:
+    - variables:
+        dev: "{{ states('input_select.rf_pick_device') | replace(' ', '_') }}"
+        btn: "{{ states('input_select.rf_pick_button') | replace(' ', '_') }}"
+        pick: "{{ states('input_select.rf_pick_device') }} / {{ states('input_select.rf_pick_button') }}"
+    - if:
+      - condition: not
+        conditions:
+        - condition: state
+          entity_id: binary_sensor.rf_gateway_status
+          state: "on"
+      then:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.rf_learn_status
+        data:
+          value: "Not sent: the gateway is offline"
+      - stop: "Gateway offline"
+    - action: shell_command.rf_codes
+      data:
+        words: ["get", "{{ dev }}", "{{ btn }}"]
+      response_variable: lookup
+      continue_on_error: true
+    - if: "{{ lookup is not defined or lookup.returncode != 0 }}"
+      then:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.rf_learn_status
+        data:
+          value: >-
+            {{ ('Not sent: ' ~ ((lookup.stdout | from_json).error
+               if lookup is defined and lookup.stdout else 'the helper program failed'))[:255] }}
+      - stop: "No code"
+    - action: script.rf_send
+      data:
+        device: "{{ dev }}"
+        command: "{{ btn }}"
+    - action: input_text.set_value
+      target:
+        entity_id: input_text.rf_learn_status
+      data:
+        value: "{{ ('Sent: ' ~ pick ~ ' at ' ~ now().strftime('%-I:%M:%S %p') ~ '. Did it work?')[:255] }}"
+
+# Rename, Delete, Save new name, Yes delete and Cancel buttons.
+# step: rename or delete (first tap), confirm, cancel.
+  rf_code_step:
+    alias: "RF Gateway - Rename or Delete a Code (internal)"
+    icon: mdi:rename-outline
+    mode: single
+    fields:
+      step:
+        description: rename, delete, confirm or cancel
+        required: true
+    sequence:
+    - variables:
+        dev: "{{ states('input_select.rf_pick_device') | replace(' ', '_') }}"
+        btn: "{{ states('input_select.rf_pick_button') | replace(' ', '_') }}"
+        pick: "{{ states('input_select.rf_pick_device') }} / {{ states('input_select.rf_pick_button') }}"
+        pending: "{{ states('input_select.rf_code_action') }}"
+    - choose:
+      - conditions: "{{ step == 'rename' }}"
+        sequence:
+        - action: input_text.set_value
+          target:
+            entity_id: input_text.rf_rename_device
+          data:
+            value: "{{ states('input_select.rf_pick_device') }}"
+        - action: input_text.set_value
+          target:
+            entity_id: input_text.rf_rename_button
+          data:
+            value: "{{ states('input_select.rf_pick_button') }}"
+        - action: input_select.select_option
+          target:
+            entity_id: input_select.rf_code_action
+          data:
+            option: "rename"
+        - action: input_text.set_value
+          target:
+            entity_id: input_text.rf_learn_status
+          data:
+            value: "{{ ('Renaming ' ~ pick ~ ': change the new names below, then tap Save new name')[:255] }}"
+      - conditions: "{{ step == 'delete' }}"
+        sequence:
+        - action: input_select.select_option
+          target:
+            entity_id: input_select.rf_code_action
+          data:
+            option: "delete"
+        - action: input_text.set_value
+          target:
+            entity_id: input_text.rf_learn_status
+          data:
+            value: "{{ ('Delete ' ~ pick ~ '? Tap Yes, delete to remove it, or Cancel')[:255] }}"
+      - conditions: "{{ step == 'confirm' and pending == 'rename' }}"
+        sequence:
+        - variables:
+            new_dev: "{{ states('input_text.rf_rename_device') | slugify }}"
+            new_btn: "{{ states('input_text.rf_rename_button') | slugify }}"
+        - action: input_select.select_option
+          target:
+            entity_id: input_select.rf_code_action
+          data:
+            option: "none"
+        - if: "{{ new_dev in ['', 'unknown'] or new_btn in ['', 'unknown'] }}"
+          then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.rf_learn_status
+            data:
+              value: "Not renamed: the new device and button names each need a letter or number"
+          - stop: "Empty name"
+        - action: shell_command.rf_codes
+          data:
+            words: ["rename", "{{ dev }}", "{{ btn }}", "{{ new_dev }}", "{{ new_btn }}"]
+          response_variable: renaming
+          continue_on_error: true
+        - variables:
+            outcome: >-
+              {{ renaming.stdout | from_json if renaming is defined and renaming.stdout
+                 else {'ok': false, 'error': 'the helper program failed'} }}
+        - if: "{{ not outcome.ok }}"
+          then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.rf_learn_status
+            data:
+              value: "{{ ('Not renamed: ' ~ outcome.error)[:255] }}"
+          - stop: "Rename refused"
+        - action: script.rf_lists_refresh
+        - action: input_select.select_option
+          target:
+            entity_id: input_select.rf_pick_device
+          data:
+            option: "{{ new_dev | replace('_', ' ') }}"
+        - action: script.rf_lists_buttons
+        - action: input_select.select_option
+          target:
+            entity_id: input_select.rf_pick_button
+          data:
+            option: "{{ new_btn | replace('_', ' ') }}"
+        - action: input_text.set_value
+          target:
+            entity_id: input_text.rf_learn_status
+          data:
+            value: >-
+              {{ ('Renamed: ' ~ pick ~ ' is now ' ~ new_dev | replace('_', ' ')
+                  ~ ' / ' ~ new_btn | replace('_', ' '))[:255] }}
+      - conditions: "{{ step == 'confirm' and pending == 'delete' }}"
+        sequence:
+        - action: input_select.select_option
+          target:
+            entity_id: input_select.rf_code_action
+          data:
+            option: "none"
+        - action: shell_command.rf_codes
+          data:
+            words: ["delete", "{{ dev }}", "{{ btn }}"]
+          response_variable: deleting
+          continue_on_error: true
+        - variables:
+            outcome: >-
+              {{ deleting.stdout | from_json if deleting is defined and deleting.stdout
+                 else {'ok': false, 'error': 'the helper program failed'} }}
+        - if: "{{ not outcome.ok }}"
+          then:
+          - action: input_text.set_value
+            target:
+              entity_id: input_text.rf_learn_status
+            data:
+              value: "{{ ('Not deleted: ' ~ outcome.error)[:255] }}"
+          - stop: "Delete refused"
+        - action: script.rf_lists_refresh
+        - action: input_text.set_value
+          target:
+            entity_id: input_text.rf_learn_status
+          data:
+            value: "{{ ('Deleted: ' ~ pick ~ ' (the file before the delete is kept as a backup copy)')[:255] }}"
+      default:
+      - action: input_select.select_option
+        target:
+          entity_id: input_select.rf_code_action
+        data:
+          option: "none"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.rf_learn_status
+        data:
+          value: "Cancelled: nothing changed"
+
+# Restart learning button (shown while learning is listening): throws away
+# what it heard so far and starts the same learn over from the boxes on the
+# tab (e.g. after pressing the wrong remote button).
+  rf_learn_restart:
+    alias: "RF Gateway - Restart Learning (internal)"
+    icon: mdi:restart
+    mode: single
+    sequence:
+    - condition: state
+      entity_id: script.rf_learn
+      state: "on"
+    - action: script.turn_off
+      target:
+        entity_id: script.rf_learn
+    - wait_template: "{{ is_state('script.rf_learn', 'off') }}"
+      timeout: "00:00:05"
+      continue_on_timeout: false
+    - action: script.rf_learn_start
+shell_command:
+# One door into the RF code helper (/config/rf/rf_codes.py). "words" is the
+# list of words after the program name, e.g. [get, family_room_fan, light_power].
+# The program checks each word (names are lowercase letters, digits and
+# underscores only; timings are digits, commas and minus signs).
+  rf_codes: "python3 /config/rf/rf_codes.py {{ words | join(' ') }}"
+command_line:
+# The list of saved RF codes for the dashboard: how many, and every device
+# and button with when it was saved. Re-read after every change and daily.
+- sensor:
+    name: Saved RF Codes
+    unique_id: rf_gateway_saved_codes
+    icon: mdi:remote
+    command: "python3 /config/rf/rf_codes.py list"
+    value_template: "{{ value_json.count }}"
+    unit_of_measurement: codes
+    json_attributes:
+    - codes
+    scan_interval: 86400
+    command_timeout: 15

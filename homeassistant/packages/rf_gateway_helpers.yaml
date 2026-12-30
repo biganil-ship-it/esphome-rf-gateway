@@ -1,0 +1,60 @@
+# Helpers used by the RF gateway scripts and dashboard. Put this file next to
+# rf_gateway.yaml in your packages folder, or create the same helpers in
+# Settings > Devices & services > Helpers (the entity ids must match).
+# The two pick lists start with "loading"; the code lists automation fills them.
+input_text:
+  rf_learn_device:
+    name: RF Learn Device
+    max: 40
+    icon: mdi:remote
+  rf_learn_button:
+    name: RF Learn Button
+    max: 40
+    icon: mdi:gesture-tap
+  rf_learn_status:
+    name: RF Codes
+    max: 255
+    icon: mdi:remote
+  rf_rename_device:
+    name: RF Rename Device
+    max: 40
+    icon: mdi:rename-outline
+  rf_rename_button:
+    name: RF Rename Button
+    max: 40
+    icon: mdi:rename-outline
+input_select:
+  rf_learn_prompt:
+    name: RF Learn Prompt
+    options:
+    - none
+    - save
+    - retry
+    icon: mdi:gesture-tap-button
+  rf_code_action:
+    name: RF Code Action
+    options:
+    - none
+    - rename
+    - delete
+    icon: mdi:help-circle-outline
+  rf_pick_device:
+    name: RF Pick Device
+    options:
+    - loading
+    icon: mdi:remote
+  rf_pick_button:
+    name: RF Pick Button
+    options:
+    - loading
+    icon: mdi:remote
+input_boolean:
+  rf_learn_replace:
+    name: RF Learn Replace
+    icon: mdi:swap-horizontal
+counter:
+  rf_gateway_missed_sends:
+    name: RF Gateway Missed Sends
+    icon: mdi:counter
+    initial: 0
+    step: 1

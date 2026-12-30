@@ -1,0 +1,7 @@
+secrets.yaml
+.esphome/
+rf_codes.json
+rf_codes.json.bak
+rf_codes.json.tmp
+.rf_codes.lock
+__pycache__/

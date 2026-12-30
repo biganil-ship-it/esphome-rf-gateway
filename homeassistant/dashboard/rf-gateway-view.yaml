@@ -1,0 +1,312 @@
+# RF Gateway dashboard view (sections layout).
+# Add it to a dashboard: Edit dashboard > three dots > Raw configuration editor,
+# and paste this as one item under "views:".
+# The status chips at the top use the Mushroom cards (HACS: "Mushroom").
+# In "What it controls", replace the example fan and light with your own
+# entities (the ones your scripts drive through script.rf_send).
+title: RF Gateway
+path: rf-gateway
+icon: mdi:radio-tower
+type: sections
+max_columns: 3
+sections:
+- type: grid
+  column_span: 3
+  cards:
+  - type: heading
+    heading: RF Gateway
+    icon: mdi:radio-tower
+  - type: custom:mushroom-chips-card
+    alignment: start
+    chips:
+    - type: template
+      entity: binary_sensor.rf_gateway_status
+      content: "{{ 'Online' if is_state('binary_sensor.rf_gateway_status', 'on') else 'OFFLINE' }}"
+      icon: "{{ 'mdi:check-network' if is_state('binary_sensor.rf_gateway_status', 'on') else 'mdi:close-network' }}"
+      icon_color: "{{ 'green' if is_state('binary_sensor.rf_gateway_status', 'on') else 'red' }}"
+      tap_action: {action: more-info}
+    - type: template
+      entity: sensor.rf_gateway_uptime
+      content: "{% set s = states('sensor.rf_gateway_uptime') | float(0) %}{% if s >= 86400 %}Up {{ (s / 86400) | round(1) }} days{% elif s >= 3600 %}Up {{ (s / 3600) | round(1) }} h{% else %}Up {{ (s / 60) | int }} min{% endif %}"
+      icon: mdi:timer-outline
+      icon_color: blue
+      tap_action: {action: more-info}
+    - type: template
+      entity: sensor.rf_gateway_board_temperature
+      content: "{{ states('sensor.rf_gateway_board_temperature') | float(0) | round(0) }} {{ state_attr('sensor.rf_gateway_board_temperature', 'unit_of_measurement') }}"
+      icon: mdi:thermometer
+      icon_color: "{% set v = states('sensor.rf_gateway_board_temperature') | float(0) %}{{ 'red' if v > 176 else 'amber' if v > 150 else 'green' }}"
+      tap_action: {action: more-info}
+    - type: template
+      entity: switch.rf_gateway_learn_mode
+      content: "{{ 'Learning' if is_state('switch.rf_gateway_learn_mode', 'on') else 'Not learning' }}"
+      icon: mdi:school-outline
+      icon_color: "{{ 'amber' if is_state('switch.rf_gateway_learn_mode', 'on') else 'grey' }}"
+      tap_action: {action: more-info}
+
+- type: grid
+  column_span: 2
+  cards:
+  - type: heading
+    heading: What it controls
+    icon: mdi:ceiling-fan-light
+  - type: tile
+    entity: fan.example_ceiling_fan
+    name: Example fan
+    grid_options: {columns: 6}
+  - type: tile
+    entity: light.example_ceiling_fan_light
+    name: Example fan light
+    grid_options: {columns: 6}
+  - type: logbook
+    title: Recent activity (24 h)
+    hours_to_show: 24
+    grid_options: {columns: full}
+    target:
+      entity_id:
+      - fan.example_ceiling_fan
+      - light.example_ceiling_fan_light
+      - switch.rf_gateway_learn_mode
+      - input_text.rf_learn_status
+      - input_boolean.rf_learn_replace
+      - input_select.rf_pick_device
+      - input_select.rf_pick_button
+      - binary_sensor.rf_gateway_status
+
+  - type: heading
+    heading: Codes
+    icon: mdi:remote
+    heading_style: title
+  - type: markdown
+    grid_options: {columns: full}
+    content: "{% set s = states('input_text.rf_learn_status') %}{% set on = is_state('switch.rf_gateway_learn_mode', 'on') %}**{{ '🔴 Listening' if on else 'Status' }}:** {{ s if s not in ['unknown', 'unavailable', ''] else 'Idle' }}"
+
+  # While listening
+  - type: tile
+    entity: script.rf_learn_restart
+    name: Restart learning
+    icon: mdi:restart
+    hide_state: true
+    vertical: false
+    grid_options: {columns: 12, rows: 1}
+    tap_action: {action: perform-action, perform_action: script.rf_learn_restart}
+    icon_tap_action: {action: perform-action, perform_action: script.rf_learn_restart}
+    visibility:
+    - {condition: state, entity: script.rf_learn, state: "on"}
+    - {condition: state, entity: input_select.rf_learn_prompt, state: none}
+  - type: tile
+    entity: script.rf_learn
+    name: Cancel learning
+    icon: mdi:close-circle-outline
+    hide_state: true
+    vertical: false
+    grid_options: {columns: 12, rows: 1}
+    tap_action: {action: perform-action, perform_action: script.turn_off, target: {entity_id: script.rf_learn}}
+    icon_tap_action: {action: perform-action, perform_action: script.turn_off, target: {entity_id: script.rf_learn}}
+    visibility:
+    - {condition: state, entity: script.rf_learn, state: "on"}
+    - {condition: state, entity: input_select.rf_learn_prompt, state: none}
+
+  # After listening: Save / Try again / Cancel
+  - type: tile
+    entity: script.rf_learn_choice
+    name: Save
+    icon: mdi:content-save
+    hide_state: true
+    vertical: false
+    grid_options: {columns: 8, rows: 1}
+    tap_action: {action: perform-action, perform_action: script.rf_learn_choice, data: {choice: save}}
+    icon_tap_action: {action: perform-action, perform_action: script.rf_learn_choice, data: {choice: save}}
+    visibility:
+    - {condition: state, entity: input_select.rf_learn_prompt, state: save}
+  - type: tile
+    entity: script.rf_learn_choice
+    name: Try again
+    icon: mdi:refresh
+    hide_state: true
+    vertical: false
+    grid_options: {columns: 8, rows: 1}
+    tap_action: {action: perform-action, perform_action: script.rf_learn_choice, data: {choice: retry}}
+    icon_tap_action: {action: perform-action, perform_action: script.rf_learn_choice, data: {choice: retry}}
+    visibility:
+    - {condition: state, entity: input_select.rf_learn_prompt, state_not: none}
+  - type: tile
+    entity: script.rf_learn_choice
+    name: Cancel
+    icon: mdi:close-circle-outline
+    hide_state: true
+    vertical: false
+    grid_options: {columns: 8, rows: 1}
+    tap_action: {action: perform-action, perform_action: script.rf_learn_choice, data: {choice: cancel}}
+    icon_tap_action: {action: perform-action, perform_action: script.rf_learn_choice, data: {choice: cancel}}
+    visibility:
+    - {condition: state, entity: input_select.rf_learn_prompt, state_not: none}
+
+  # Learn and Saved codes, side by side
+  - type: entities
+    title: Learn a new button
+    grid_options: {columns: 12}
+    entities:
+    - entity: input_boolean.rf_learn_replace
+      name: Replace an existing code
+    - type: conditional
+      conditions: [{condition: state, entity: input_boolean.rf_learn_replace, state: "off"}]
+      row: {entity: input_text.rf_learn_device, name: Device (e.g. garage fan)}
+    - type: conditional
+      conditions: [{condition: state, entity: input_boolean.rf_learn_replace, state: "off"}]
+      row: {entity: input_text.rf_learn_button, name: Button (e.g. light)}
+    - type: conditional
+      conditions: [{condition: state, entity: input_boolean.rf_learn_replace, state: "on"}]
+      row: {entity: input_select.rf_pick_device, name: Device to re-learn}
+    - type: conditional
+      conditions: [{condition: state, entity: input_boolean.rf_learn_replace, state: "on"}]
+      row: {entity: input_select.rf_pick_button, name: Button to re-learn}
+  - type: entities
+    title: Saved codes
+    grid_options: {columns: 12}
+    entities:
+    - {entity: input_select.rf_pick_device, name: Device}
+    - {entity: input_select.rf_pick_button, name: Button}
+
+  - type: tile
+    entity: script.rf_learn_start
+    name: Start learning
+    icon: mdi:plus-circle
+    hide_state: true
+    vertical: true
+    grid_options: {columns: 12, rows: 2}
+    tap_action: {action: perform-action, perform_action: script.rf_learn_start}
+    icon_tap_action: {action: perform-action, perform_action: script.rf_learn_start}
+    visibility:
+    - {condition: state, entity: script.rf_learn, state: "off"}
+    - {condition: state, entity: input_select.rf_code_action, state: none}
+  - type: tile
+    entity: script.rf_code_test
+    name: Send test
+    icon: mdi:play-circle-outline
+    hide_state: true
+    vertical: true
+    grid_options: {columns: 4, rows: 2}
+    tap_action: {action: perform-action, perform_action: script.rf_code_test}
+    icon_tap_action: {action: perform-action, perform_action: script.rf_code_test}
+    visibility:
+    - {condition: state, entity: script.rf_learn, state: "off"}
+    - {condition: state, entity: input_select.rf_code_action, state: none}
+  - type: tile
+    entity: script.rf_code_step
+    name: Rename
+    icon: mdi:rename-outline
+    hide_state: true
+    vertical: true
+    grid_options: {columns: 4, rows: 2}
+    tap_action: {action: perform-action, perform_action: script.rf_code_step, data: {step: rename}}
+    icon_tap_action: {action: perform-action, perform_action: script.rf_code_step, data: {step: rename}}
+    visibility:
+    - {condition: state, entity: script.rf_learn, state: "off"}
+    - {condition: state, entity: input_select.rf_code_action, state: none}
+  - type: tile
+    entity: script.rf_code_step
+    name: Delete
+    icon: mdi:delete-outline
+    hide_state: true
+    vertical: true
+    grid_options: {columns: 4, rows: 2}
+    tap_action: {action: perform-action, perform_action: script.rf_code_step, data: {step: delete}}
+    icon_tap_action: {action: perform-action, perform_action: script.rf_code_step, data: {step: delete}}
+    visibility:
+    - {condition: state, entity: script.rf_learn, state: "off"}
+    - {condition: state, entity: input_select.rf_code_action, state: none}
+
+  # Rename: new names and their buttons stay together
+  - type: entities
+    title: New name
+    grid_options: {columns: full}
+    entities:
+    - {entity: input_text.rf_rename_device, name: New device name}
+    - {entity: input_text.rf_rename_button, name: New button name}
+    visibility:
+    - {condition: state, entity: input_select.rf_code_action, state: rename}
+  - type: tile
+    entity: script.rf_code_step
+    name: Save new name
+    icon: mdi:content-save
+    hide_state: true
+    vertical: false
+    grid_options: {columns: 12, rows: 1}
+    tap_action: {action: perform-action, perform_action: script.rf_code_step, data: {step: confirm}}
+    icon_tap_action: {action: perform-action, perform_action: script.rf_code_step, data: {step: confirm}}
+    visibility:
+    - {condition: state, entity: input_select.rf_code_action, state: rename}
+  - type: tile
+    entity: script.rf_code_step
+    name: Cancel
+    icon: mdi:close-circle-outline
+    hide_state: true
+    vertical: false
+    grid_options: {columns: 12, rows: 1}
+    tap_action: {action: perform-action, perform_action: script.rf_code_step, data: {step: cancel}}
+    icon_tap_action: {action: perform-action, perform_action: script.rf_code_step, data: {step: cancel}}
+    visibility:
+    - {condition: state, entity: input_select.rf_code_action, state: rename}
+
+  # Delete: confirm on the page
+  - type: tile
+    entity: script.rf_code_step
+    name: Yes, delete
+    icon: mdi:delete
+    hide_state: true
+    vertical: false
+    grid_options: {columns: 12, rows: 1}
+    tap_action: {action: perform-action, perform_action: script.rf_code_step, data: {step: confirm}}
+    icon_tap_action: {action: perform-action, perform_action: script.rf_code_step, data: {step: confirm}}
+    visibility:
+    - {condition: state, entity: input_select.rf_code_action, state: delete}
+  - type: tile
+    entity: script.rf_code_step
+    name: Cancel
+    icon: mdi:close-circle-outline
+    hide_state: true
+    vertical: false
+    grid_options: {columns: 12, rows: 1}
+    tap_action: {action: perform-action, perform_action: script.rf_code_step, data: {step: cancel}}
+    icon_tap_action: {action: perform-action, perform_action: script.rf_code_step, data: {step: cancel}}
+    visibility:
+    - {condition: state, entity: input_select.rf_code_action, state: delete}
+
+  - type: markdown
+    grid_options: {columns: full}
+    content: >-
+      **Learn a new button:** type the device and button names and tap **Start learning**.
+      **Saved codes:** pick the device and button from the drop-downs, then **Send test**,
+      **Rename** or **Delete**. Rename and Delete ask once more right here before changing
+      anything. Every result shows in the Status line at the top. Codes marked protected
+      can be re-learned (Replace on) but not renamed or deleted.
+
+- type: grid
+  column_span: 1
+  cards:
+  - type: heading
+    heading: Gateway
+    icon: mdi:chip
+  - type: entities
+    show_header_toggle: false
+    state_color: true
+    entities:
+    - {entity: binary_sensor.rf_gateway_status, name: Connected to Home Assistant}
+    - {entity: sensor.rf_gateway_ip_address, name: Address}
+    - {entity: counter.rf_gateway_missed_sends, name: Missed sends}
+    - type: button
+      name: Reset missed sends
+      icon: mdi:counter
+      action_name: Reset
+      tap_action: {action: perform-action, perform_action: counter.reset, target: {entity_id: counter.rf_gateway_missed_sends}}
+    - {entity: automation.system_rf_gateway_offline_alert, name: Offline alert (5 min), secondary_info: last-triggered}
+    - {entity: sensor.rf_gateway_board_temperature, name: Board temperature}
+    - {entity: switch.rf_gateway_learn_mode, name: Learn Mode (turns off after 5 min)}
+    - {entity: number.rf_gateway_listen_frequency, name: Listen Frequency}
+    - {entity: button.rf_gateway_restart, name: Restart gateway}
+  - type: history-graph
+    title: Online (7 days)
+    hours_to_show: 168
+    entities:
+    - {entity: binary_sensor.rf_gateway_status, name: Gateway}
